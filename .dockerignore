@@ -1,0 +1,33 @@
+# Modelos pesados — se montan como volumen, no se copian a la imagen
+*.pth
+*.pt
+*.pkl
+
+# Carpetas generadas
+videos_procesados/
+opencv_models/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# Entornos virtuales
+venv/
+env/
+.venv/
+
+# IDEs
+.vscode/
+.idea/
+*.code-workspace
+
+# Git
+.git/
+.gitignore
+
+# Notebooks
+*.ipynb
+.ipynb_checkpoints/
+
+# Logs
+*.log

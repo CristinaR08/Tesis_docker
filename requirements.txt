@@ -1,0 +1,18 @@
+# Requirements específicos para deteccion_emociones_tiempo_real.py
+# Sistema de Detección de Emociones en Tiempo Real
+
+# Deep Learning Framework
+torch>=2.0.0
+torchvision>=0.15.0
+
+# Computer Vision (requiere opencv-contrib-python para cv2.face)
+opencv-contrib-python>=4.8.0
+
+# Numerical Computing
+numpy>=1.24.0
+
+# Web Interface
+gradio>=4.0.0
+
+# Image Processing
+Pillow>=9.0.0

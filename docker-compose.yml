@@ -1,0 +1,47 @@
+services:
+  emociones:
+    build: .
+    image: deteccion-emociones:latest
+    container_name: emociones_app
+
+    # ── GPU NVIDIA ────────────────────────────────────────────────────────────
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+    # ── Puertos ───────────────────────────────────────────────────────────────
+    ports:
+      - "7860:7860"
+
+    # ── Volúmenes ─────────────────────────────────────────────────────────────
+    volumes:
+      # Scripts — montados desde tu carpeta, sin necesidad de reconstruir
+      - ./deteccion_emociones_tiempo_real.py:/app/deteccion_emociones_tiempo_real.py
+      - ./deteccion_emociones_multimodo.py:/app/deteccion_emociones_multimodo.py
+
+      # Modelos .pth
+      - ./redes_entrenadas:/app/redes_entrenadas:ro
+
+      # Modelos OpenCV — ya los tienes descargados
+      - ./opencv_models:/app/opencv_models:ro
+
+      # Videos procesados
+      - ./videos_procesados:/app/videos_procesados
+
+    # ── Interactivo (necesario para el menú) ─────────────────────────────────
+    stdin_open: true
+    tty: true
+
+    # ── Reinicio ─────────────────────────────────────────────────────────────
+    restart: unless-stopped
+
+    # ── Variables de entorno ─────────────────────────────────────────────────
+    environment:
+      - GRADIO_ANALYTICS_ENABLED=false
+      - HF_HUB_OFFLINE=1
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
