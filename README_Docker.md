@@ -34,3 +34,17 @@ Abre en el navegador: **http://localhost:7860**
 Para acceso externo con ngrok, en otra terminal:
 
 ngrok http 7860
+
+# Correr con dominio
+
+# Terminal VSC: 
+
+docker compose run --service-ports emociones 1
+
+# Terminal CMD:
+
+cloudflared tunnel run tesis-tunnel
+
+# Ver:
+
+https://app.tesis-rivera-cristina.com

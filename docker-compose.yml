@@ -21,7 +21,7 @@ services:
     volumes:
       # Scripts — montados desde tu carpeta, sin necesidad de reconstruir
       - ./deteccion_emociones_tiempo_real.py:/app/deteccion_emociones_tiempo_real.py
-      - ./deteccion_emociones_multimodo.py:/app/deteccion_emociones_multimodo.py
+      #- ./deteccion_emociones_multimodo.py:/app/deteccion_emociones_multimodo.py
 
       # Modelos .pth
       - ./redes_entrenadas:/app/redes_entrenadas:ro

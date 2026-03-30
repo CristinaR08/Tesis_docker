@@ -474,7 +474,7 @@ class PredictorEmociones:
         self.transform = transform
         self.class_names = class_names
         self.device = device
-        self.modelo_seleccionado = "Ensemble (Todos)"  # Modelo por defecto
+        self.modelo_seleccionado = "CNN-10"  # Modelo por defecto
         
         print(f"✓ Predictor inicializado con {len(modelos)} modelos")
         print(f"  Modelos disponibles: {list(modelos.keys())}")
@@ -611,9 +611,9 @@ def procesar_frame(frame, detector, predictor):
     try:
         # Reducir resolución para acelerar detección
         h, w = frame.shape[:2]
-        if w > 640:
-            escala = 640 / w
-            frame = cv2.resize(frame, (640, int(h * escala)))
+        if w > 480:
+            escala = 480 / w
+            frame = cv2.resize(frame, (480, int(h * escala)))
 
         detecciones = detector.detectar_rostros_landmarks(frame)
         
@@ -713,7 +713,7 @@ def crear_interfaz(detector, predictor):
             inputs=[input_video, modelo_dropdown],
             outputs=[output_video],
             time_limit=60,
-            stream_every=0.033  # ~30 FPS
+            stream_every=0.3
         )
     
     return demo
@@ -759,7 +759,7 @@ def main():
     demo.launch(
         share=False,
         server_name="0.0.0.0",
-        server_port=7860,
+        server_port=7861,
         root_path="",
         debug=True,
         show_error=True
@@ -769,7 +769,7 @@ def main():
 ╔══════════════════════════════════════════════════════════╗
 ║  APLICACIÓN INICIADA CORRECTAMENTE                       ║
 ╠══════════════════════════════════════════════════════════╣
-║  Acceso local: http://localhost:7860                     ║
+║  Acceso local: http://localhost:7861                   ║
 ║  Para detener: Presiona Ctrl+C en la terminal            ║
 ╚══════════════════════════════════════════════════════════╝
 """)
