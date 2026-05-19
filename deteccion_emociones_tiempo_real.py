@@ -481,24 +481,19 @@ class PredictorEmociones:
     
     def cambiar_modelo(self, nombre_modelo):
         """Cambia el modelo actualmente seleccionado"""
-        if nombre_modelo == "Ensemble (Todos)" or nombre_modelo in self.modelos:
+        if nombre_modelo in self.modelos:
             self.modelo_seleccionado = nombre_modelo
             print(f"Modelo cambiado a: {nombre_modelo}")
         else:
             print(f"⚠ Modelo '{nombre_modelo}' no disponible")
     
     def predecir_emocion(self, rostro_crop):
-        """Predice la emoción usando el modelo seleccionado o ensemble"""
+        """Predice la emoción usando el modelo seleccionado"""
         try:
             rostro_tensor = self.transform(rostro_crop).unsqueeze(0).to(self.device)
             
             with torch.no_grad():
-                if self.modelo_seleccionado == "Ensemble (Todos)":
-                    # Usar todos los modelos (comportamiento original)
-                    return self._predecir_ensemble(rostro_tensor)
-                else:
-                    # Usar solo el modelo seleccionado
-                    return self._predecir_modelo_individual(rostro_tensor, self.modelo_seleccionado)
+                return self._predecir_modelo_individual(rostro_tensor, self.modelo_seleccionado)
             
         except Exception as e:
             print(f"Error en predicción: {e}")
@@ -508,37 +503,6 @@ class PredictorEmociones:
                 'distribucion': {},
                 'modelo_usado': self.modelo_seleccionado
             }
-    
-    def _predecir_ensemble(self, rostro_tensor):
-        """Predice usando todos los modelos (ensemble)"""
-        predicciones_modelos = {}
-        probabilidades_acumuladas = torch.zeros(len(self.class_names)).to(self.device)
-        
-        for nombre_modelo, modelo in self.modelos.items():
-            salida = modelo(rostro_tensor)
-            probs = F.softmax(salida, dim=1)[0]
-            
-            predicciones_modelos[nombre_modelo] = {
-                'emocion': self.class_names[probs.argmax().item()],
-                'confianza': probs.max().item()
-            }
-            
-            probabilidades_acumuladas += probs
-        
-        probabilidades_promedio = probabilidades_acumuladas / len(self.modelos)
-        emocion_final = self.class_names[probabilidades_promedio.argmax().item()]
-        confianza_final = probabilidades_promedio.max().item()
-        
-        distribucion = {self.class_names[i]: probabilidades_promedio[i].item() 
-                      for i in range(len(self.class_names))}
-        
-        return {
-            'emocion': emocion_final,
-            'confianza': confianza_final,
-            'distribucion': distribucion,
-            'modelo_usado': 'Ensemble (Todos)',
-            'modelos_individuales': predicciones_modelos
-        }
     
     def _predecir_modelo_individual(self, rostro_tensor, nombre_modelo):
         """Predice usando un modelo individual"""
@@ -560,125 +524,202 @@ class PredictorEmociones:
         }
 
 def dibujar_resultados(imagen, detecciones_rostros, predicciones, modelo_usado=""):
-    """Dibuja rostros, landmarks y emociones en la imagen"""
-    imagen_anotada = imagen.copy()
-    
+    """
+    Dibuja rectángulos, etiquetas P1/P2... y landmarks sobre cada rostro.
+    Cabecera superior semitransparente con conteo y modelo activo.
+    El panel de resultados detallado se muestra como componente independiente en Gradio.
+    """
+    img = imagen.copy()
+    h_img, w_img = img.shape[:2]
+    n = len(detecciones_rostros)
+
+    # 1. Rectángulos, etiquetas y landmarks
     for deteccion, prediccion in zip(detecciones_rostros, predicciones):
         x, y, w, h = deteccion['bbox']
         color = deteccion['color']
-        person_id = deteccion['person_id']
-        landmarks = deteccion['landmarks']
-        
-        cv2.rectangle(imagen_anotada, (x, y), (x + w, y + h), color, 3)
-        
-        if landmarks is not None:
-            for (lx, ly) in landmarks:
-                cv2.circle(imagen_anotada, (int(lx), int(ly)), 1, color, -1)
-        
-        emocion = prediccion['emocion']
-        confianza = prediccion['confianza']
-        
-        label_persona = f"Persona {person_id}"
-        cv2.putText(imagen_anotada, label_persona, (x, y - 35),
-                   cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
-        
-        label_emocion = f"{emocion} ({confianza*100:.1f}%)"
-        cv2.putText(imagen_anotada, label_emocion, (x, y - 10),
-                   cv2.FONT_HERSHEY_SIMPLEX, 0.8, color, 2)
-    
-    # Información general
-    info_text = f"Rostros: {len(detecciones_rostros)}"
-    cv2.putText(imagen_anotada, info_text, (10, 30),
-               cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
-    
-    # Mostrar modelo usado
+        pid   = deteccion['person_id']
+        cv2.rectangle(img, (x, y), (x + w, y + h), color, 2)
+        label = f"P{pid}"
+        (lw, lh), baseline = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 1)
+        label_y = max(y - 6, lh + baseline)
+        cv2.rectangle(img, (x, label_y - lh - baseline), (x + lw + 4, label_y + baseline), color, -1)
+        r, g, b = color[2], color[1], color[0]
+        txt_color = (0, 0, 0) if (0.299*r + 0.587*g + 0.114*b) > 140 else (255, 255, 255)
+        cv2.putText(img, label, (x + 2, label_y),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, txt_color, 1, cv2.LINE_AA)
+        if deteccion['landmarks'] is not None:
+            for (lx, ly) in deteccion['landmarks']:
+                cv2.circle(img, (int(lx), int(ly)), 1, color, -1)
+
+    # 2. Cabecera superior semitransparente
+    cab = img.copy()
+    cv2.rectangle(cab, (0, 0), (w_img, 36), (15, 15, 15), -1)
+    cv2.addWeighted(cab, 0.65, img, 0.35, 0, img)
+    cv2.putText(img, f"Rostros: {n}", (8, 24),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1, cv2.LINE_AA)
     if modelo_usado:
-        modelo_texto = f"Modelo: {modelo_usado}"
-        cv2.putText(imagen_anotada, modelo_texto, (10, 60),
-                   cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
-    
-    return imagen_anotada
+        (tw, _), _ = cv2.getTextSize(f"Modelo: {modelo_usado}", cv2.FONT_HERSHEY_SIMPLEX, 0.55, 1)
+        cv2.putText(img, f"Modelo: {modelo_usado}", (w_img - tw - 8, 24),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 220, 220), 1, cv2.LINE_AA)
+
+    return img
+
+
+def construir_html_resultados(detecciones, predicciones):
+    """
+    Construye un panel HTML independiente con los resultados por persona,
+    usando el color BGR asignado por el detector a cada una.
+    """
+    if not detecciones:
+        return "<div style='padding:12px;color:#888;font-family:sans-serif;'>Sin rostros detectados</div>"
+
+    filas = []
+    for det, pred in zip(detecciones, predicciones):
+        pid       = det['person_id']
+        color_bgr = det['color']            # OpenCV usa BGR
+        r, g, b   = color_bgr[2], color_bgr[1], color_bgr[0]
+        hex_color = f"#{r:02x}{g:02x}{b:02x}"
+        emo       = pred.get('emocion', '?')
+        conf      = pred.get('confianza', 0.0)
+        pct       = conf * 100
+        lum       = 0.299*r + 0.587*g + 0.114*b
+        txt_color = "#000" if lum > 140 else "#fff"
+
+        bar_html = (
+            f"<div style='background:#333;border-radius:4px;height:10px;"
+            f"flex:1;margin:0 8px;overflow:hidden;'>"
+            f"<div style='background:{hex_color};width:{pct:.0f}%;height:100%;"
+            f"border-radius:4px;'></div></div>"
+        )
+        fila = (
+            f"<div style='display:flex;align-items:center;padding:7px 10px;"
+            f"border-bottom:1px solid #2a2a2a;'>"
+            f"  <span style='background:{hex_color};color:{txt_color};font-weight:700;"
+            f"    border-radius:4px;padding:2px 8px;min-width:32px;text-align:center;"
+            f"    font-size:13px;margin-right:10px;flex-shrink:0;'>P{pid}</span>"
+            f"  <span style='color:#eee;min-width:85px;font-size:14px;'>{emo}</span>"
+            f"  {bar_html}"
+            f"  <span style='color:#aaa;font-size:13px;min-width:46px;"
+            f"    text-align:right;'>{pct:.1f}%</span>"
+            f"</div>"
+        )
+        filas.append(fila)
+
+    return (
+        "<div style='background:#1a1a1a;border-radius:8px;font-family:sans-serif;"
+        "border:1px solid #333;overflow:hidden;'>"
+        + "".join(filas)
+        + "</div>"
+    )
 
 def comprimir_frame(frame, calidad=35):
     """Sin compresión — calidad completa para uso local/Docker"""
     return frame
 
 def procesar_frame(frame, detector, predictor):
-    """Pipeline principal que procesa cada frame"""
+    """
+    Pipeline principal.
+    La detección se realiza sobre una copia reducida (más rápida),
+    pero las anotaciones se dibujan sobre la imagen en resolución original.
+    """
     if frame is None:
         return None
-    
     try:
-        # Reducir resolución para acelerar detección
-        h, w = frame.shape[:2]
-        if w > 480:
-            escala = 480 / w
-            frame = cv2.resize(frame, (480, int(h * escala)))
+        h_orig, w_orig = frame.shape[:2]
 
-        detecciones = detector.detectar_rostros_landmarks(frame)
-        
-        if not detecciones:
+        # Reducir solo para detección (acelera Haar + landmarks)
+        MAX_DET = 640
+        if w_orig > MAX_DET:
+            escala_det = MAX_DET / w_orig
+            frame_det = cv2.resize(frame, (MAX_DET, int(h_orig * escala_det)))
+        else:
+            escala_det = 1.0
+            frame_det = frame
+
+        detecciones_det = detector.detectar_rostros_landmarks(frame_det)
+
+        if not detecciones_det:
             resultado = frame.copy()
             cv2.putText(resultado, "No se detectaron rostros", (10, 30),
-                       cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
-            # Mostrar modelo actual incluso sin rostros
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
             cv2.putText(resultado, f"Modelo: {predictor.modelo_seleccionado}", (10, 60),
-                       cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
-            return comprimir_frame(resultado)
-        
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
+            sin_det_html = "<div style='padding:12px;color:#888;font-family:sans-serif;'>Sin rostros detectados</div>"
+            return comprimir_frame(resultado), sin_det_html
+
+        # Escalar coordenadas de vuelta a resolución original
+        inv = 1.0 / escala_det
+        detecciones = []
+        for det in detecciones_det:
+            x, y, w, h = det['bbox']
+            scaled_bbox = (int(x*inv), int(y*inv), int(w*inv), int(h*inv))
+            scaled_lm = None
+            if det['landmarks'] is not None:
+                scaled_lm = det['landmarks'] * inv
+            detecciones.append({
+                'bbox':      scaled_bbox,
+                'landmarks': scaled_lm,
+                'color':     det['color'],
+                'person_id': det['person_id']
+            })
+
         predicciones = []
         modelo_usado = ""
-        
-        for deteccion in detecciones:
-            x, y, w, h = deteccion['bbox']
-            
+
+        for det in detecciones:
+            x, y, w, h = det['bbox']
             margen = 10
             x1 = max(0, x - margen)
             y1 = max(0, y - margen)
             x2 = min(frame.shape[1], x + w + margen)
             y2 = min(frame.shape[0], y + h + margen)
-            
-            rostro = frame[y1:y2, x1:x2]
-            
-            if rostro.size == 0:
+            # Recorte para el modelo: escalar a 480 px para mantener velocidad
+            rostro_orig = frame[y1:y2, x1:x2]
+            if rostro_orig.size == 0:
                 predicciones.append({'emocion': 'Error', 'confianza': 0.0, 'modelo_usado': ''})
                 continue
-            
-            prediccion = predictor.predecir_emocion(rostro)
+            rh, rw = rostro_orig.shape[:2]
+            if rw > 96:
+                rostro_small = cv2.resize(rostro_orig, (96, int(rh * 96 / rw)))
+            else:
+                rostro_small = rostro_orig
+            prediccion = predictor.predecir_emocion(rostro_small)
             predicciones.append(prediccion)
-            
-            # Guardar el modelo usado para mostrarlo
             if 'modelo_usado' in prediccion:
                 modelo_usado = prediccion['modelo_usado']
-        
+
         frame_anotado = dibujar_resultados(frame, detecciones, predicciones, modelo_usado)
-        return comprimir_frame(frame_anotado)
-        
+        html_panel = construir_html_resultados(detecciones, predicciones)
+        return comprimir_frame(frame_anotado), html_panel
+
     except Exception as e:
-        print(f"Error procesando frame: {e}")
         resultado = frame.copy()
-        cv2.putText(resultado, f"Error: {str(e)}", (10, 30),
-                   cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
-        return comprimir_frame(resultado)
+        cv2.putText(resultado, f"Error", (10, 30),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+        error_html = f"<div style='padding:12px;color:#f66;font-family:sans-serif;'>Error: {str(e)}</div>"
+        return comprimir_frame(resultado), error_html
 
 def crear_interfaz(detector, predictor):
     """Crea la interfaz Gradio para detección en tiempo real"""
 
     # Lock: si el modelo está ocupado, descarta el frame nuevo en lugar de acumularlo
     _lock = threading.Lock()
-    _ultimo_resultado = [None]
+    _ultimo_resultado = [None, ""]   # [frame_anotado, html_panel]
 
     def procesar_video(frame, modelo_seleccionado):
         if frame is None:
-            return _ultimo_resultado[0]
+            return _ultimo_resultado[0], _ultimo_resultado[1]
         if modelo_seleccionado != predictor.modelo_seleccionado:
             predictor.cambiar_modelo(modelo_seleccionado)
         if not _lock.acquire(blocking=False):
-            return _ultimo_resultado[0]  # ocupado → devolver último frame
+            return _ultimo_resultado[0], _ultimo_resultado[1]  # ocupado → devolver último
         try:
             resultado = procesar_frame(frame, detector, predictor)
-            _ultimo_resultado[0] = resultado
-            return resultado
+            if resultado is not None:
+                frame_anotado, html_panel = resultado
+                _ultimo_resultado[0] = frame_anotado
+                _ultimo_resultado[1] = html_panel
+            return _ultimo_resultado[0], _ultimo_resultado[1]
         finally:
             _lock.release()
     
@@ -696,22 +737,24 @@ def crear_interfaz(detector, predictor):
                 streaming=True,
                 label="Cámara en vivo",
             )
-            
+
             output_video = gr.Image(
                 label="Detección de Emociones"
             )
-        
+
+        results_panel = gr.HTML(label="Resultados por Persona")
+
         # Selector de modelo debajo de las cámaras
         modelo_dropdown = gr.Dropdown(
-            choices=["Ensemble (Todos)", "CNN-10", "CBAM-4CNN", "ResNet50-CBAM-3DCNN", "SCAN"],
-            value="Ensemble (Todos)",
+            choices=["CNN-10", "CBAM-4CNN", "ResNet50-CBAM-3DCNN", "SCAN"],
+            value="CNN-10",
             label="Seleccionar Modelo de IA"
         )
-        
+
         input_video.stream(
             fn=procesar_video,
             inputs=[input_video, modelo_dropdown],
-            outputs=[output_video],
+            outputs=[output_video, results_panel],
             time_limit=60,
             stream_every=0.3
         )
@@ -759,7 +802,7 @@ def main():
     demo.launch(
         share=False,
         server_name="0.0.0.0",
-        server_port=7861,
+        server_port=7860,
         root_path="",
         debug=True,
         show_error=True
@@ -769,7 +812,7 @@ def main():
 ╔══════════════════════════════════════════════════════════╗
 ║  APLICACIÓN INICIADA CORRECTAMENTE                       ║
 ╠══════════════════════════════════════════════════════════╣
-║  Acceso local: http://localhost:7861                   ║
+║  Acceso local: http://localhost:7860                     ║
 ║  Para detener: Presiona Ctrl+C en la terminal            ║
 ╚══════════════════════════════════════════════════════════╝
 """)

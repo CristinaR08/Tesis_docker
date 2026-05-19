@@ -5,6 +5,7 @@ Convertido desde notebook Jupyter a script Python
 Incluye detección en webcam, imagen y procesamiento de video
 Emociones: Ira, Desprecio, Disgusto, Miedo, Felicidad, Tristeza, Sorpresa
 """
+import csv
 import subprocess
 import sys
 import threading
@@ -355,12 +356,12 @@ class PredictorEmociones:
         self.transform = transform
         self.class_names = class_names
         self.device = device
-        self.modelo_seleccionado = "Ensemble (Todos)"  # igual que Código 1
+        self.modelo_seleccionado = "CNN-10"  # igual que Código 1
         print(f"✓ Predictor inicializado con {len(modelos)} modelos")
         print(f"  Modelos disponibles: {list(modelos.keys())}")
     
     def cambiar_modelo(self, nombre_modelo):
-        if nombre_modelo == "Ensemble (Todos)" or nombre_modelo in self.modelos:
+        if nombre_modelo in self.modelos:
             self.modelo_seleccionado = nombre_modelo
             print(f"Modelo cambiado a: {nombre_modelo}")
         else:
@@ -370,31 +371,10 @@ class PredictorEmociones:
         try:
             rostro_tensor = self.transform(rostro_crop).unsqueeze(0).to(self.device)
             with torch.no_grad():
-                if self.modelo_seleccionado == "Ensemble (Todos)":
-                    return self._predecir_ensemble(rostro_tensor)
-                else:
-                    return self._predecir_modelo_individual(rostro_tensor, self.modelo_seleccionado)
+                return self._predecir_modelo_individual(rostro_tensor, self.modelo_seleccionado)
         except Exception as e:
             print(f"Error en predicción: {e}")
             return {'emocion': 'Error', 'confianza': 0.0, 'distribucion': {}, 'modelo_usado': self.modelo_seleccionado}
-    
-    def _predecir_ensemble(self, rostro_tensor):
-        probabilidades_acumuladas = torch.zeros(len(self.class_names)).to(self.device)
-        for modelo in self.modelos.values():
-            salida = modelo(rostro_tensor)
-            probs = F.softmax(salida, dim=1)[0]
-            probabilidades_acumuladas += probs
-        probabilidades_promedio = probabilidades_acumuladas / len(self.modelos)
-        emocion_final = self.class_names[probabilidades_promedio.argmax().item()]
-        confianza_final = probabilidades_promedio.max().item()
-        distribucion = {self.class_names[i]: probabilidades_promedio[i].item()
-                        for i in range(len(self.class_names))}
-        return {
-            'emocion': emocion_final,
-            'confianza': confianza_final,
-            'distribucion': distribucion,
-            'modelo_usado': 'Ensemble (Todos)'
-        }
     
     def _predecir_modelo_individual(self, rostro_tensor, nombre_modelo):
         modelo = self.modelos[nombre_modelo]
@@ -415,25 +395,93 @@ class PredictorEmociones:
 # FUNCIONES DE PROCESAMIENTO
 # =============================================================================
 def dibujar_resultados(imagen, detecciones, predicciones, modelo_usado=""):
-    """Dibuja resultados en la imagen (idéntico al Código 1)"""
+    """
+    Dibuja rectángulos, etiquetas P1/P2... y landmarks sobre cada rostro.
+    Cabecera superior semitransparente con conteo y modelo activo.
+    El panel de resultados detallado se muestra como componente independiente en Gradio.
+    """
     img = imagen.copy()
+    h_img, w_img = img.shape[:2]
+    n = len(detecciones)
+
+    # 1. Rectángulos, etiquetas y landmarks
     for det, pred in zip(detecciones, predicciones):
         x, y, w, h = det['bbox']
         color = det['color']
-        cv2.rectangle(img, (x, y), (x + w, y + h), color, 3)
+        pid   = det['person_id']
+        cv2.rectangle(img, (x, y), (x + w, y + h), color, 2)
+        label = f"P{pid}"
+        (lw, lh), baseline = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 1)
+        label_y = max(y - 6, lh + baseline)
+        cv2.rectangle(img, (x, label_y - lh - baseline), (x + lw + 4, label_y + baseline), color, -1)
+        r, g, b = color[2], color[1], color[0]
+        txt_color = (0, 0, 0) if (0.299*r + 0.587*g + 0.114*b) > 140 else (255, 255, 255)
+        cv2.putText(img, label, (x + 2, label_y),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, txt_color, 1, cv2.LINE_AA)
         if det['landmarks'] is not None:
             for (lx, ly) in det['landmarks']:
                 cv2.circle(img, (int(lx), int(ly)), 1, color, -1)
-        cv2.putText(img, f"Persona {det['person_id']}", (x, y - 35),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
-        cv2.putText(img, f"{pred['emocion']} ({pred['confianza']*100:.1f}%)", (x, y - 10),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.8, color, 2)
-    cv2.putText(img, f"Rostros: {len(detecciones)}", (10, 30),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+
+    # 2. Cabecera superior semitransparente
+    cab = img.copy()
+    cv2.rectangle(cab, (0, 0), (w_img, 36), (15, 15, 15), -1)
+    cv2.addWeighted(cab, 0.65, img, 0.35, 0, img)
+    cv2.putText(img, f"Rostros: {n}", (8, 24),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1, cv2.LINE_AA)
     if modelo_usado:
-        cv2.putText(img, f"Modelo: {modelo_usado}", (10, 60),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
+        (tw, _), _ = cv2.getTextSize(f"Modelo: {modelo_usado}", cv2.FONT_HERSHEY_SIMPLEX, 0.55, 1)
+        cv2.putText(img, f"Modelo: {modelo_usado}", (w_img - tw - 8, 24),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 220, 220), 1, cv2.LINE_AA)
+
     return img
+
+
+def construir_html_resultados(detecciones, predicciones):
+    """
+    Construye un panel HTML independiente con los resultados por persona,
+    usando el color BGR asignado por el detector a cada una.
+    """
+    if not detecciones:
+        return "<div style='padding:12px;color:#888;font-family:sans-serif;'>Sin rostros detectados</div>"
+
+    filas = []
+    for det, pred in zip(detecciones, predicciones):
+        pid       = det['person_id']
+        color_bgr = det['color']            # OpenCV usa BGR
+        r, g, b   = color_bgr[2], color_bgr[1], color_bgr[0]
+        hex_color = f"#{r:02x}{g:02x}{b:02x}"
+        emo       = pred.get('emocion', '?')
+        conf      = pred.get('confianza', 0.0)
+        pct       = conf * 100
+        lum       = 0.299*r + 0.587*g + 0.114*b
+        txt_color = "#000" if lum > 140 else "#fff"
+
+        bar_html = (
+            f"<div style='background:#333;border-radius:4px;height:10px;"
+            f"flex:1;margin:0 8px;overflow:hidden;'>"
+            f"<div style='background:{hex_color};width:{pct:.0f}%;height:100%;"
+            f"border-radius:4px;'></div></div>"
+        )
+        fila = (
+            f"<div style='display:flex;align-items:center;padding:7px 10px;"
+            f"border-bottom:1px solid #2a2a2a;'>"
+            f"  <span style='background:{hex_color};color:{txt_color};font-weight:700;"
+            f"    border-radius:4px;padding:2px 8px;min-width:32px;text-align:center;"
+            f"    font-size:13px;margin-right:10px;flex-shrink:0;'>P{pid}</span>"
+            f"  <span style='color:#eee;min-width:85px;font-size:14px;'>{emo}</span>"
+            f"  {bar_html}"
+            f"  <span style='color:#aaa;font-size:13px;min-width:46px;"
+            f"    text-align:right;'>{pct:.1f}%</span>"
+            f"</div>"
+        )
+        filas.append(fila)
+
+    return (
+        "<div style='background:#1a1a1a;border-radius:8px;font-family:sans-serif;"
+        "border:1px solid #333;overflow:hidden;'>"
+        + "".join(filas)
+        + "</div>"
+    )
 
 def comprimir_frame(frame, calidad=35):
     """Sin compresión — igual que Código 1"""
@@ -441,26 +489,50 @@ def comprimir_frame(frame, calidad=35):
 
 def procesar_frame(frame, detector, predictor):
     """
-    Pipeline principal (idéntico al Código 1).
-    Recibe el frame + instancias de detector y predictor.
+    Pipeline principal.
+    La detección se realiza sobre una copia reducida (más rápida),
+    pero las anotaciones se dibujan sobre la imagen en resolución original.
     """
     if frame is None:
         return None
     try:
-        h, w = frame.shape[:2]
-        if w > 480:
-            escala = 480 / w
-            frame = cv2.resize(frame, (480, int(h * escala)))
+        h_orig, w_orig = frame.shape[:2]
 
-        detecciones = detector.detectar_rostros_landmarks(frame)
+        # Reducir solo para detección (acelera Haar + landmarks)
+        MAX_DET = 640
+        if w_orig > MAX_DET:
+            escala_det = MAX_DET / w_orig
+            frame_det = cv2.resize(frame, (MAX_DET, int(h_orig * escala_det)))
+        else:
+            escala_det = 1.0
+            frame_det = frame
 
-        if not detecciones:
+        detecciones_det = detector.detectar_rostros_landmarks(frame_det)
+
+        if not detecciones_det:
             resultado = frame.copy()
             cv2.putText(resultado, "No se detectaron rostros", (10, 30),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
             cv2.putText(resultado, f"Modelo: {predictor.modelo_seleccionado}", (10, 60),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
-            return comprimir_frame(resultado)
+            sin_det_html = "<div style='padding:12px;color:#888;font-family:sans-serif;'>Sin rostros detectados</div>"
+            return comprimir_frame(resultado), sin_det_html
+
+        # Escalar coordenadas de vuelta a resolución original
+        inv = 1.0 / escala_det
+        detecciones = []
+        for det in detecciones_det:
+            x, y, w, h = det['bbox']
+            scaled_bbox = (int(x*inv), int(y*inv), int(w*inv), int(h*inv))
+            scaled_lm = None
+            if det['landmarks'] is not None:
+                scaled_lm = det['landmarks'] * inv
+            detecciones.append({
+                'bbox':      scaled_bbox,
+                'landmarks': scaled_lm,
+                'color':     det['color'],
+                'person_id': det['person_id']
+            })
 
         predicciones = []
         modelo_usado = ""
@@ -472,86 +544,157 @@ def procesar_frame(frame, detector, predictor):
             y1 = max(0, y - margen)
             x2 = min(frame.shape[1], x + w + margen)
             y2 = min(frame.shape[0], y + h + margen)
-            rostro = frame[y1:y2, x1:x2]
-            if rostro.size == 0:
+            # Recorte para el modelo: escalar a 480 px para mantener velocidad
+            rostro_orig = frame[y1:y2, x1:x2]
+            if rostro_orig.size == 0:
                 predicciones.append({'emocion': 'Error', 'confianza': 0.0, 'modelo_usado': ''})
                 continue
-            prediccion = predictor.predecir_emocion(rostro)
+            rh, rw = rostro_orig.shape[:2]
+            if rw > 96:
+                rostro_small = cv2.resize(rostro_orig, (96, int(rh * 96 / rw)))
+            else:
+                rostro_small = rostro_orig
+            prediccion = predictor.predecir_emocion(rostro_small)
             predicciones.append(prediccion)
             if 'modelo_usado' in prediccion:
                 modelo_usado = prediccion['modelo_usado']
 
         frame_anotado = dibujar_resultados(frame, detecciones, predicciones, modelo_usado)
-        return comprimir_frame(frame_anotado)
+        html_panel = construir_html_resultados(detecciones, predicciones)
+        return comprimir_frame(frame_anotado), html_panel
 
     except Exception as e:
-        print(f"Error procesando frame: {e}")
         resultado = frame.copy()
-        cv2.putText(resultado, f"Error: {str(e)}", (10, 30),
+        cv2.putText(resultado, f"Error", (10, 30),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
-        return comprimir_frame(resultado)
+        error_html = f"<div style='padding:12px;color:#f66;font-family:sans-serif;'>Error: {str(e)}</div>"
+        return comprimir_frame(resultado), error_html
+
+def _reencoder_ffmpeg(input_path, output_path):
+    """Re-encoda a H264 usando ffmpeg para reproduccion en navegador."""
+    try:
+        result = subprocess.run(
+            ["ffmpeg", "-y", "-i", input_path,
+             "-vcodec", "libx264", "-pix_fmt", "yuv420p",
+             "-crf", "23", "-preset", "fast",
+             "-movflags", "+faststart",
+             output_path],
+            capture_output=True, timeout=300
+        )
+        return result.returncode == 0
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return False
+
 
 def procesar_video_archivo(video_path, modelo_seleccionado, detector, predictor, progress=gr.Progress()):
     """
-    Procesa un archivo de video completo.
-    Recibe detector y predictor explícitamente.
+    Procesa el video frame a frame y genera un MP4 (H264 vía ffmpeg o mp4v como fallback)
+    y un CSV con los resultados.
+    Los archivos se guardan en un directorio temporal del sistema.
+    Retorna (video_path, csv_path) o (None, None) si falla.
     """
+    import tempfile
     if video_path is None:
         print("✗ No se proporcionó video")
-        return None
+        return None, None
     try:
         print(f"\nProcesando video: {video_path}")
         print(f"Usando modelo: {modelo_seleccionado}")
 
-        # Cambiar modelo si es necesario
         if modelo_seleccionado != predictor.modelo_seleccionado:
             predictor.cambiar_modelo(modelo_seleccionado)
 
         cap = cv2.VideoCapture(video_path)
         if not cap.isOpened():
             print("✗ No se pudo abrir el video")
-            return None
+            return None, None
 
-        fps = int(cap.get(cv2.CAP_PROP_FPS))
-        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        fps          = cap.get(cv2.CAP_PROP_FPS) or 25
+        fps          = max(1, fps)
+        src_w        = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        src_h        = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        print(f"   {width}x{height} @ {fps}fps, {total_frames} frames")
+        print(f"   {src_w}x{src_h} @ {fps:.1f}fps, {total_frames} frames")
 
-        output_dir = Path("videos_procesados")
-        output_dir.mkdir(exist_ok=True)
-        timestamp = int(os.path.getmtime(video_path))
-        output_path = str(output_dir / f"video_procesado_{timestamp}.mp4")
+        tmp_dir    = tempfile.mkdtemp(prefix="emociones_")
+        raw_path   = os.path.join(tmp_dir, "raw.avi")
+        final_path = os.path.join(tmp_dir, "video_procesado.mp4")
+        csv_path   = os.path.join(tmp_dir, "resultados_emociones.csv")
 
-        codecs = ['mp4v', 'avc1', 'H264', 'X264', 'MJPG']
-        out = None
-        for codec in codecs:
-            try:
-                fourcc = cv2.VideoWriter_fourcc(*codec)
-                out = cv2.VideoWriter(output_path, fourcc, fps, (width, height))
-                if out.isOpened():
-                    print(f"   ✓ Usando codec: {codec}")
-                    break
-                else:
-                    out.release()
-            except:
-                continue
+        # ── Primer frame para conocer el tamaño real de salida ────────────
+        ret, primer_frame = cap.read()
+        if not ret:
+            cap.release()
+            return None, None
 
-        if out is None or not out.isOpened():
+        resultado_prueba = procesar_frame(primer_frame, detector, predictor)
+        if resultado_prueba is None:
+            cap.release()
+            return None, None
+        frame_prueba, _ = resultado_prueba
+        out_h, out_w = frame_prueba.shape[:2]
+        print(f"   Tamaño de salida: {out_w}x{out_h}")
+
+        # Escribir con XVID → luego re-encodar con ffmpeg a H264
+        fourcc = cv2.VideoWriter_fourcc(*'XVID')
+        out    = cv2.VideoWriter(raw_path, fourcc, fps, (out_w, out_h))
+        if not out.isOpened():
+            # Fallback: intentar con mp4v directo
+            fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+            out    = cv2.VideoWriter(final_path, fourcc, fps, (out_w, out_h))
+            raw_path = final_path   # escribir directo al final
+        if not out.isOpened():
             print("✗ No se pudo crear escritor de video")
             cap.release()
-            return None
+            return None, None
 
+        csv_filas   = []
         frame_count = 0
+
+        # Escribir el primer frame ya procesado
+        out.write(frame_prueba)
+        frame_count = 1
+
+        # ── Bucle principal ───────────────────────────────────────────────
         while True:
             ret, frame = cap.read()
             if not ret:
                 break
-            frame_procesado = procesar_frame(frame, detector, predictor)
-            if frame_procesado is not None:
-                # procesar_frame puede devolver un frame redimensionado; reescalar al tamaño original
-                frame_salida = cv2.resize(frame_procesado, (width, height))
-                out.write(frame_salida)
+
+            resultado = procesar_frame(frame, detector, predictor)
+            if resultado is not None:
+                frame_procesado, _ = resultado
+                if frame_procesado is not None:
+                    # Asegurar dimensiones consistentes
+                    if frame_procesado.shape[1] != out_w or frame_procesado.shape[0] != out_h:
+                        frame_procesado = cv2.resize(frame_procesado, (out_w, out_h))
+                    out.write(frame_procesado)
+
+            # ── Datos CSV ─────────────────────────────────────────────────
+            try:
+                h_f, w_f = frame.shape[:2]
+                escala = 640 / w_f if w_f > 640 else 1.0
+                frame_small = cv2.resize(frame, (int(w_f*escala), int(h_f*escala))) if escala < 1 else frame
+                detecciones_csv = detector.detectar_rostros_landmarks(frame_small)
+                inv = 1.0 / escala
+                for det in detecciones_csv:
+                    rx, ry, rw, rh = det['bbox']
+                    x1 = max(0, int(rx*inv) - 10)
+                    y1 = max(0, int(ry*inv) - 10)
+                    x2 = min(frame.shape[1], int((rx+rw)*inv) + 10)
+                    y2 = min(frame.shape[0], int((ry+rh)*inv) + 10)
+                    rostro_crop = frame[y1:y2, x1:x2]
+                    if rostro_crop.size > 0:
+                        pred = predictor.predecir_emocion(rostro_crop)
+                        csv_filas.append({
+                            'fotograma':  frame_count,
+                            'persona_id': det['person_id'],
+                            'emocion':    pred['emocion'],
+                            'confianza':  round(pred['confianza'], 4)
+                        })
+            except Exception:
+                pass
+
             frame_count += 1
             if total_frames > 0 and frame_count % 10 == 0:
                 progress(frame_count / total_frames, desc=f"Frame {frame_count}/{total_frames}")
@@ -560,16 +703,47 @@ def procesar_video_archivo(video_path, modelo_seleccionado, detector, predictor,
         out.release()
         cv2.destroyAllWindows()
 
-        if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
-            print(f"✓ Video procesado: {output_path}")
-            print(f"   {frame_count} frames, {os.path.getsize(output_path)/1024/1024:.2f} MB")
-            return output_path
+        # ── Guardar CSV ────────────────────────────────────────────────────
+        with open(csv_path, 'w', newline='', encoding='utf-8') as f:
+            writer = csv.DictWriter(f, fieldnames=['fotograma', 'persona_id', 'emocion', 'confianza'])
+            writer.writeheader()
+            writer.writerows(csv_filas)
+        print(f"✓ CSV: {len(csv_filas)} filas")
+
+        # ── Re-encodar a H264 para compatibilidad con navegador ───────────
+        progress(0.97, desc="Re-encodando a H264...")
+        if raw_path != final_path:
+            if _reencoder_ffmpeg(raw_path, final_path):
+                os.remove(raw_path)
+                print("✓ Re-encode H264 OK")
+            else:
+                # ffmpeg no disponible: convertir raw.avi → mp4 con mp4v via OpenCV
+                print("⚠ ffmpeg no disponible — re-encodando con OpenCV mp4v...")
+                cap2 = cv2.VideoCapture(raw_path)
+                fourcc2 = cv2.VideoWriter_fourcc(*'mp4v')
+                out2    = cv2.VideoWriter(final_path, fourcc2, fps, (out_w, out_h))
+                while True:
+                    ret2, fr2 = cap2.read()
+                    if not ret2:
+                        break
+                    out2.write(fr2)
+                cap2.release()
+                out2.release()
+                os.remove(raw_path)
+                print("✓ Re-encode mp4v OK")
+
+        if os.path.exists(final_path) and os.path.getsize(final_path) > 0:
+            print(f"✓ {frame_count} frames procesados — {os.path.getsize(final_path)/1024/1024:.1f} MB")
+            return final_path, csv_path
         else:
-            return None
+            print("✗ Archivo final vacío o inexistente")
+            return None, None
 
     except Exception as e:
+        import traceback
         print(f"✗ Error procesando video: {str(e)}")
-        return None
+        traceback.print_exc()
+        return None, None
 
 # =============================================================================
 # INTERFAZ GRADIO
@@ -577,58 +751,46 @@ def procesar_video_archivo(video_path, modelo_seleccionado, detector, predictor,
 def crear_interfaz(detector, predictor):
     """Crea la interfaz multi-modo (detector y predictor inyectados)"""
 
-    # ── Webcam: worker thread dedicado ─────────────────────────────────────
-    # Con múltiples tabs Gradio reparte sus threads y el lock del Código 1
-    # nunca se libera a tiempo → imagen congelada. El worker corre independiente
-    # del thread pool de Gradio, igual que el Código 1 pero sin esa limitación.
-    _frame_slot    = [None]   # último frame recibido (se sobreescribe si llega uno nuevo)
-    _result_slot   = [None]   # último resultado listo
-    _modelo_slot   = ["Ensemble (Todos)"]
-    _frame_event   = threading.Event()   # señala que hay frame nuevo para procesar
-
-    def _worker():
-        while True:
-            # Esperar hasta que llegue un frame nuevo (sin quemar CPU)
-            _frame_event.wait()
-            _frame_event.clear()
-
-            # Tomar el frame más reciente
-            frame = _frame_slot[0]
-            if frame is None:
-                continue
-
-            # Cambiar modelo si el usuario lo eligió
-            modelo = _modelo_slot[0]
-            if modelo != predictor.modelo_seleccionado:
-                predictor.cambiar_modelo(modelo)
-
-            resultado = procesar_frame(frame, detector, predictor)
-            _result_slot[0] = resultado
-
-    _worker_thread = threading.Thread(target=_worker, daemon=True)
-    _worker_thread.start()
+    # ── Webcam: lock no-bloqueante igual que deteccion_emociones_tiempo_real ──
+    # Si el modelo está ocupado procesando el frame anterior, se descarta el
+    # frame nuevo y se devuelve el último resultado listo → sin cola, sin lag.
+    _lock = threading.Lock()
+    _ultimo_resultado = [None, ""]   # [frame_anotado, html_panel]
 
     def stream_fn(frame, modelo_sel):
-        # Registrar modelo y depositar frame (Gradio retorna en microsegundos)
-        if frame is not None:
-            _modelo_slot[0] = modelo_sel
-            _frame_slot[0] = frame
-            _frame_event.set()   # despertar al worker
+        if frame is None:
+            return _ultimo_resultado[0], _ultimo_resultado[1]
 
-        # Devolver último resultado listo; si aún no hay ninguno, devolver
-        # el frame crudo para que la imagen de salida no quede congelada/negra
-        resultado = _result_slot[0]
-        if resultado is not None:
-            return resultado
-        return frame   # fallback: mostrar frame sin anotar hasta el primer resultado
-
-    def analizar_imagen(imagen, modelo_sel):
-        """Análisis de imagen estática"""
-        if imagen is None:
-            return None
         if modelo_sel != predictor.modelo_seleccionado:
             predictor.cambiar_modelo(modelo_sel)
-        return procesar_frame(imagen, detector, predictor)
+
+        if not _lock.acquire(blocking=False):
+            # Ocupado → devolver último resultado sin bloquear
+            return _ultimo_resultado[0], _ultimo_resultado[1]
+
+        try:
+            resultado = procesar_frame(frame, detector, predictor)
+            if resultado is not None:
+                frame_anotado, html_panel = resultado
+                _ultimo_resultado[0] = frame_anotado
+                _ultimo_resultado[1] = html_panel
+            return _ultimo_resultado[0], _ultimo_resultado[1]
+        finally:
+            _lock.release()
+
+    def analizar_imagen(imagen, modelo_sel):
+        if imagen is None:
+            return None, ""
+
+        if modelo_sel != predictor.modelo_seleccionado:
+            predictor.cambiar_modelo(modelo_sel)
+        
+        resultado = procesar_frame(imagen, detector, predictor)
+
+        if resultado is None:
+            return None, ""
+
+        return resultado
 
     def procesar_video_fn(video_path, modelo_sel, progress=gr.Progress()):
         """Wrapper de video que pasa detector/predictor"""
@@ -643,7 +805,7 @@ def crear_interfaz(detector, predictor):
 
         with gr.Tabs():
             # ── TAB WEBCAM ──────────────────────────────────────────────────
-            with gr.Tab("📹 Webcam"):
+            with gr.Tab("Webcam"):
                 gr.Markdown("### Detección en Tiempo Real - Multimodo")
                 with gr.Row():
                     webcam_input = gr.Image(
@@ -653,22 +815,24 @@ def crear_interfaz(detector, predictor):
                     )
                     webcam_output = gr.Image(label="Detección de Emociones")
 
+                webcam_panel = gr.HTML(label="Resultados por Persona")
+
                 modelo_dropdown_webcam = gr.Dropdown(
-                    choices=["Ensemble (Todos)", "CNN-10", "CBAM-4CNN", "ResNet50-CBAM-3DCNN", "SCAN"],
-                    value="Ensemble (Todos)",
+                    choices=["CNN-10", "CBAM-4CNN", "ResNet50-CBAM-3DCNN", "SCAN"],
+                    value="CNN-10",
                     label="Seleccionar Modelo de IA"
                 )
 
                 webcam_input.stream(
                     fn=stream_fn,
                     inputs=[webcam_input, modelo_dropdown_webcam],
-                    outputs=[webcam_output],
+                    outputs=[webcam_output, webcam_panel],
                     time_limit=60,
                     stream_every=0.3,
                 )
 
             # ── TAB IMAGEN ──────────────────────────────────────────────────
-            with gr.Tab("🖼️ Imagen"):
+            with gr.Tab("Imagen"):
                 gr.Markdown("### Análisis de Imagen Estática")
                 with gr.Row():
                     with gr.Column():
@@ -680,45 +844,138 @@ def crear_interfaz(detector, predictor):
                         image_button = gr.Button("Analizar Imagen", variant="primary")
                     image_output = gr.Image(label="Resultado")
 
+                image_panel = gr.HTML(label="Resultados por Persona")
+
                 modelo_dropdown_imagen = gr.Dropdown(
-                    choices=["Ensemble (Todos)", "CNN-10", "CBAM-4CNN", "ResNet50-CBAM-3DCNN", "SCAN"],
-                    value="Ensemble (Todos)",
+                    choices=["CNN-10", "CBAM-4CNN", "ResNet50-CBAM-3DCNN", "SCAN"],
+                    value="CNN-10",
                     label="Seleccionar Modelo de IA"
                 )
 
                 image_button.click(
                     fn=analizar_imagen,
                     inputs=[image_input, modelo_dropdown_imagen],
-                    outputs=[image_output]
+                    outputs=[image_output, image_panel]
                 )
 
             # ── TAB VIDEO ───────────────────────────────────────────────────
-            with gr.Tab("🎬 Video"):
+            with gr.Tab("Video"):
                 gr.Markdown("### Procesamiento de Video Completo")
-                with gr.Row():
-                    with gr.Column():
-                        video_input = gr.Video(label="Cargar Video")
-                        video_button = gr.Button("▶ Procesar Video", variant="primary", size="lg")
-                    with gr.Column():
-                        video_output = gr.Video(label="Video Procesado", autoplay=False)
-                        gr.Markdown("**Videos guardados en:** `videos_procesados/`")
-
+                video_input = gr.Video(label="Cargar Video")
                 modelo_dropdown_video = gr.Dropdown(
-                    choices=["Ensemble (Todos)", "CNN-10", "CBAM-4CNN", "ResNet50-CBAM-3DCNN", "SCAN"],
-                    value="Ensemble (Todos)",
+                    choices=["CNN-10", "CBAM-4CNN", "ResNet50-CBAM-3DCNN", "SCAN"],
+                    value="CNN-10",
                     label="Seleccionar Modelo de IA"
                 )
+                video_button = gr.Button("▶ Procesar Video", variant="primary", size="lg")
 
+                # Barra de estado — visible durante y después del procesamiento
+                status_html = gr.HTML(visible=False)
+
+                # Botones de descarga — ocultos hasta que el procesamiento finalice
+                with gr.Row(visible=False) as download_row:
+                    btn_dl_video = gr.DownloadButton(
+                        label="⬇  Descargar Video (.mp4)",
+                        variant="primary",
+                        size="lg",
+                        value=None,
+                    )
+                    btn_dl_csv = gr.DownloadButton(
+                        label="⬇  Descargar CSV de resultados",
+                        variant="secondary",
+                        size="lg",
+                        value=None,
+                    )
+
+                HTML_PROCESANDO = """
+                <div style="background:#1a1a2e;border:1px solid #4a4aff;border-radius:10px;
+                            padding:18px 20px;font-family:sans-serif;">
+                  <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px;">
+                    <div style="width:14px;height:14px;border-radius:50%;background:#4a4aff;
+                                animation:pulse 1.2s ease-in-out infinite;flex-shrink:0;"></div>
+                    <span style="color:#c8c8ff;font-size:15px;font-weight:600;">
+                      Procesando video… por favor espera
+                    </span>
+                  </div>
+                  <div style="background:#0d0d1a;border-radius:6px;height:10px;overflow:hidden;">
+                    <div style="height:100%;background:linear-gradient(90deg,#4a4aff,#a78bfa,#4a4aff);
+                                background-size:200% 100%;
+                                animation:slide 1.6s linear infinite;border-radius:6px;"></div>
+                  </div>
+                  <style>
+                    @keyframes pulse{0%,100%{opacity:1;transform:scale(1)}
+                                     50%{opacity:.4;transform:scale(.8)}}
+                    @keyframes slide{0%{background-position:200% 0}
+                                    100%{background-position:-200% 0}}
+                  </style>
+                </div>"""
+
+                def html_ok(n_frames):
+                    return f"""
+                <div style="background:#0d2010;border:1px solid #3aaa5a;border-radius:10px;
+                            padding:14px 20px;font-family:sans-serif;display:flex;
+                            align-items:center;gap:12px;">
+                  <span style="font-size:20px;">✅</span>
+                  <span style="color:#7eeaa0;font-size:14px;font-weight:600;">
+                    Video procesado correctamente — {n_frames} frames analizados
+                  </span>
+                </div>"""
+
+                def html_error():
+                    return """
+                <div style="background:#200d0d;border:1px solid #aa3a3a;border-radius:10px;
+                            padding:14px 20px;font-family:sans-serif;display:flex;
+                            align-items:center;gap:12px;">
+                  <span style="font-size:20px;">❌</span>
+                  <span style="color:#ee8080;font-size:14px;font-weight:600;">
+                    Error al procesar el video. Revisa la consola para más detalles.
+                  </span>
+                </div>"""
+
+                def procesar_y_descargar(video_path, modelo_sel, progress=gr.Progress()):
+                    if video_path is None:
+                        return (
+                            gr.update(visible=False),   # status_html
+                            gr.update(visible=False),   # download_row
+                            gr.update(),                # btn_dl_video
+                            gr.update(),                # btn_dl_csv
+                        )
+                    vpath, cpath = procesar_video_fn(video_path, modelo_sel, progress)
+                    ok = vpath is not None
+                    # Contar frames del video resultante para el mensaje
+                    n_frames = 0
+                    if ok:
+                        try:
+                            cap_tmp = cv2.VideoCapture(vpath)
+                            n_frames = int(cap_tmp.get(cv2.CAP_PROP_FRAME_COUNT))
+                            cap_tmp.release()
+                        except Exception:
+                            pass
+                    return (
+                        gr.update(visible=True, value=html_ok(n_frames) if ok else html_error()),
+                        gr.update(visible=ok),
+                        gr.update(value=vpath) if ok else gr.update(),
+                        gr.update(value=cpath) if ok else gr.update(),
+                    )
+
+                # Mostrar barra animada al hacer clic (antes de que empiece el procesamiento)
                 video_button.click(
-                    fn=procesar_video_fn,
+                    fn=lambda: (gr.update(visible=True, value=HTML_PROCESANDO),
+                                gr.update(visible=False)),
+                    inputs=[],
+                    outputs=[status_html, download_row],
+                    queue=False,
+                )
+                video_button.click(
+                    fn=procesar_y_descargar,
                     inputs=[video_input, modelo_dropdown_video],
-                    outputs=[video_output],
-                    show_progress=True
+                    outputs=[status_html, download_row, btn_dl_video, btn_dl_csv],
+                    show_progress=True,
                 )
 
         gr.Markdown("""
         ---
-        **Modelos:** CNN-10, CBAM-4CNN, ResNet50-CBAM-3DCNN, SCAN (Ensemble)  
+        **Modelos:** CNN-10, CBAM-4CNN, ResNet50-CBAM-3DCNN, SCAN  
         **Precisión:** Combinación inteligente de 4 arquitecturas diferentes
         """)
 
@@ -776,7 +1033,6 @@ def main():
         root_path="",
         debug=True,
         show_error=True,
-        max_threads=2,   # limita hilos del servidor → evita que Gradio encole frames en webcam
     )
 
     print("""
@@ -785,9 +1041,9 @@ def main():
 ╠═════════════════════════════════════════════╣
 ║  URL: http://localhost:7860                 ║
 ║                                             ║
-║  📹 Webcam - Tiempo real                    ║
-║  🖼️  Imagen - Análisis rápido               ║
-║  🎬 Video - Procesamiento completo          ║
+║  Webcam - Tiempo real                    ║
+║  Imagen - Análisis rápido               ║
+║  Video - Procesamiento completo          ║
 ╚═════════════════════════════════════════════╝
 """)
 
