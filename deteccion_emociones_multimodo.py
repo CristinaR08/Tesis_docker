@@ -396,41 +396,77 @@ class PredictorEmociones:
 # =============================================================================
 def dibujar_resultados(imagen, detecciones, predicciones, modelo_usado=""):
     """
-    Dibuja rectángulos, etiquetas P1/P2... y landmarks sobre cada rostro.
-    Cabecera superior semitransparente con conteo y modelo activo.
-    El panel de resultados detallado se muestra como componente independiente en Gradio.
+    Dibuja rectángulos, etiquetas P1/P2..., emoción con confianza y landmarks
+    sobre cada rostro. Cabecera superior semitransparente con conteo y modelo activo.
     """
     img = imagen.copy()
     h_img, w_img = img.shape[:2]
     n = len(detecciones)
 
-    # 1. Rectángulos, etiquetas y landmarks
+    # Escala dinámica de fuente según resolución (mínimo 0.45, máximo 0.85)
+    escala_fuente = max(0.45, min(0.85, w_img / 1280))
+    grosor_linea  = max(1, int(w_img / 640))
+
+    # 1. Rectángulos, etiquetas, emoción y landmarks
     for det, pred in zip(detecciones, predicciones):
         x, y, w, h = det['bbox']
         color = det['color']
         pid   = det['person_id']
-        cv2.rectangle(img, (x, y), (x + w, y + h), color, 2)
-        label = f"P{pid}"
-        (lw, lh), baseline = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 1)
-        label_y = max(y - 6, lh + baseline)
-        cv2.rectangle(img, (x, label_y - lh - baseline), (x + lw + 4, label_y + baseline), color, -1)
+
+        # Rectángulo del rostro (grosor dinámico)
+        cv2.rectangle(img, (x, y), (x + w, y + h), color, grosor_linea + 1)
+
+        # ── Etiqueta superior: "P1 | Felicidad 94%" ──────────────────────
+        emocion   = pred.get('emocion', '?')
+        confianza = pred.get('confianza', 0.0)
+        label_top = f"P{pid} | {emocion} {confianza*100:.0f}%"
+
+        (lw, lh), baseline = cv2.getTextSize(
+            label_top, cv2.FONT_HERSHEY_SIMPLEX, escala_fuente, grosor_linea)
+        label_y = max(y - 6, lh + baseline + 4)
+
+        # Fondo sólido del color de la persona
+        cv2.rectangle(img,
+                      (x, label_y - lh - baseline - 2),
+                      (x + lw + 6, label_y + baseline + 2),
+                      color, -1)
+
+        # Texto blanco o negro según luminosidad del color
         r, g, b = color[2], color[1], color[0]
         txt_color = (0, 0, 0) if (0.299*r + 0.587*g + 0.114*b) > 140 else (255, 255, 255)
-        cv2.putText(img, label, (x + 2, label_y),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, txt_color, 1, cv2.LINE_AA)
+        cv2.putText(img, label_top, (x + 3, label_y),
+                    cv2.FONT_HERSHEY_SIMPLEX, escala_fuente,
+                    txt_color, grosor_linea, cv2.LINE_AA)
+
+        # ── Barra de confianza debajo del rectángulo ───────────────────────
+        barra_h    = max(5, int(h_img * 0.007))   # altura proporcional a la imagen
+        barra_y    = y + h + 3
+        barra_x2   = x + w
+        barra_fill = x + int(w * confianza)
+
+        # Fondo oscuro de la barra
+        cv2.rectangle(img, (x, barra_y), (barra_x2, barra_y + barra_h),
+                      (40, 40, 40), -1)
+        # Relleno con el color de la persona
+        if barra_fill > x:
+            cv2.rectangle(img, (x, barra_y), (barra_fill, barra_y + barra_h),
+                          color, -1)
+
+        # ── Landmarks ─────────────────────────────────────────────────────
         if det['landmarks'] is not None:
             for (lx, ly) in det['landmarks']:
-                cv2.circle(img, (int(lx), int(ly)), 1, color, -1)
+                cv2.circle(img, (int(lx), int(ly)), max(1, grosor_linea - 1), color, -1)
 
     # 2. Cabecera superior semitransparente
     cab = img.copy()
-    cv2.rectangle(cab, (0, 0), (w_img, 36), (15, 15, 15), -1)
+    cv2.rectangle(cab, (0, 0), (w_img, 38), (15, 15, 15), -1)
     cv2.addWeighted(cab, 0.65, img, 0.35, 0, img)
-    cv2.putText(img, f"Rostros: {n}", (8, 24),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1, cv2.LINE_AA)
+    cv2.putText(img, f"Rostros: {n}", (8, 26),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.62, (255, 255, 255), 1, cv2.LINE_AA)
     if modelo_usado:
-        (tw, _), _ = cv2.getTextSize(f"Modelo: {modelo_usado}", cv2.FONT_HERSHEY_SIMPLEX, 0.55, 1)
-        cv2.putText(img, f"Modelo: {modelo_usado}", (w_img - tw - 8, 24),
+        txt_mod = f"Modelo: {modelo_usado}"
+        (tw, _), _ = cv2.getTextSize(txt_mod, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 1)
+        cv2.putText(img, txt_mod, (w_img - tw - 8, 26),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 220, 220), 1, cv2.LINE_AA)
 
     return img
@@ -570,17 +606,35 @@ def procesar_frame(frame, detector, predictor):
         error_html = f"<div style='padding:12px;color:#f66;font-family:sans-serif;'>Error: {str(e)}</div>"
         return comprimir_frame(resultado), error_html
 
-def _reencoder_ffmpeg(input_path, output_path):
-    """Re-encoda a H264 usando ffmpeg para reproduccion en navegador."""
+def _reencoder_ffmpeg(input_path, output_path, audio_source=None):
+    """Re-encoda a H264 usando ffmpeg para reproduccion en navegador.
+    Si se indica audio_source, mezcla el audio del video original con
+    el video procesado (sin audio) de input_path."""
     try:
-        result = subprocess.run(
-            ["ffmpeg", "-y", "-i", input_path,
-             "-vcodec", "libx264", "-pix_fmt", "yuv420p",
-             "-crf", "23", "-preset", "fast",
-             "-movflags", "+faststart",
-             output_path],
-            capture_output=True, timeout=300
-        )
+        if audio_source:
+            # Dos entradas: video procesado + audio del original
+            cmd = [
+                "ffmpeg", "-y",
+                "-i", input_path,       # video procesado (sin audio)
+                "-i", audio_source,     # video original (fuente de audio)
+                "-map", "0:v:0",        # tomar video del primer input
+                "-map", "1:a?",         # tomar audio del segundo input (? = no falla si no hay audio)
+                "-vcodec", "libx264", "-pix_fmt", "yuv420p",
+                "-crf", "23", "-preset", "fast",
+                "-acodec", "aac", "-b:a", "192k",
+                "-shortest",            # cortar al stream más corto
+                "-movflags", "+faststart",
+                output_path
+            ]
+        else:
+            cmd = [
+                "ffmpeg", "-y", "-i", input_path,
+                "-vcodec", "libx264", "-pix_fmt", "yuv420p",
+                "-crf", "23", "-preset", "fast",
+                "-movflags", "+faststart",
+                output_path
+            ]
+        result = subprocess.run(cmd, capture_output=True, timeout=300)
         return result.returncode == 0
     except (FileNotFoundError, subprocess.TimeoutExpired):
         return False
@@ -710,12 +764,12 @@ def procesar_video_archivo(video_path, modelo_seleccionado, detector, predictor,
             writer.writerows(csv_filas)
         print(f"✓ CSV: {len(csv_filas)} filas")
 
-        # ── Re-encodar a H264 para compatibilidad con navegador ───────────
-        progress(0.97, desc="Re-encodando a H264...")
+        # ── Re-encodar a H264 y mezclar audio original ───────────────────
+        progress(0.97, desc="Re-encodando a H264 + audio...")
         if raw_path != final_path:
-            if _reencoder_ffmpeg(raw_path, final_path):
+            if _reencoder_ffmpeg(raw_path, final_path, audio_source=video_path):
                 os.remove(raw_path)
-                print("✓ Re-encode H264 OK")
+                print("✓ Re-encode H264 + audio OK")
             else:
                 # ffmpeg no disponible: convertir raw.avi → mp4 con mp4v via OpenCV
                 print("⚠ ffmpeg no disponible — re-encodando con OpenCV mp4v...")
@@ -869,80 +923,54 @@ def crear_interfaz(detector, predictor):
                 )
                 video_button = gr.Button("▶ Procesar Video", variant="primary", size="lg")
 
-                # Barra de estado — visible durante y después del procesamiento
-                status_html = gr.HTML(visible=False)
+                # Mensaje de estado — siempre visible
+                status_html = gr.HTML(
+                    value="""<div style="background:#1a1a2e;border:1px solid #3a3a6a;border-radius:10px;
+                            padding:14px 20px;font-family:sans-serif;display:flex;
+                            align-items:center;gap:12px;">
+                      <span style="font-size:20px;">ℹ️</span>
+                      <span style="color:#9090cc;font-size:14px;">
+                        Carga un video y presiona <b>▶ Procesar Video</b> para comenzar.
+                      </span>
+                    </div>"""
+                )
 
-                # Botones de descarga — ocultos hasta que el procesamiento finalice
-                with gr.Row(visible=False) as download_row:
-                    btn_dl_video = gr.DownloadButton(
-                        label="⬇  Descargar Video (.mp4)",
-                        variant="primary",
-                        size="lg",
+                # Archivos de descarga — siempre visibles, vacíos hasta que haya resultado
+                with gr.Row():
+                    file_dl_video = gr.File(
+                        label="⬇  Descargar Video procesado (.mp4)",
+                        visible=True,
+                        interactive=False,
                         value=None,
                     )
-                    btn_dl_csv = gr.DownloadButton(
+                    file_dl_csv = gr.File(
                         label="⬇  Descargar CSV de resultados",
-                        variant="secondary",
-                        size="lg",
+                        visible=True,
+                        interactive=False,
                         value=None,
                     )
 
-                HTML_PROCESANDO = """
-                <div style="background:#1a1a2e;border:1px solid #4a4aff;border-radius:10px;
-                            padding:18px 20px;font-family:sans-serif;">
-                  <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px;">
-                    <div style="width:14px;height:14px;border-radius:50%;background:#4a4aff;
-                                animation:pulse 1.2s ease-in-out infinite;flex-shrink:0;"></div>
-                    <span style="color:#c8c8ff;font-size:15px;font-weight:600;">
-                      Procesando video… por favor espera
-                    </span>
-                  </div>
-                  <div style="background:#0d0d1a;border-radius:6px;height:10px;overflow:hidden;">
-                    <div style="height:100%;background:linear-gradient(90deg,#4a4aff,#a78bfa,#4a4aff);
-                                background-size:200% 100%;
-                                animation:slide 1.6s linear infinite;border-radius:6px;"></div>
-                  </div>
-                  <style>
-                    @keyframes pulse{0%,100%{opacity:1;transform:scale(1)}
-                                     50%{opacity:.4;transform:scale(.8)}}
-                    @keyframes slide{0%{background-position:200% 0}
-                                    100%{background-position:-200% 0}}
-                  </style>
-                </div>"""
-
-                def html_ok(n_frames):
-                    return f"""
-                <div style="background:#0d2010;border:1px solid #3aaa5a;border-radius:10px;
+                def procesar_video_tab(video_path, modelo_sel, progress=gr.Progress()):
+                    """Procesa el video y devuelve estado + rutas de archivo directamente."""
+                    HTML_ESPERA = """<div style="background:#1a1a2e;border:1px solid #3a3a6a;border-radius:10px;
                             padding:14px 20px;font-family:sans-serif;display:flex;
                             align-items:center;gap:12px;">
-                  <span style="font-size:20px;">✅</span>
-                  <span style="color:#7eeaa0;font-size:14px;font-weight:600;">
-                    Video procesado correctamente — {n_frames} frames analizados
-                  </span>
-                </div>"""
+                      <span style="font-size:20px;">ℹ️</span>
+                      <span style="color:#9090cc;font-size:14px;">
+                        Carga un video y presiona <b>▶ Procesar Video</b> para comenzar.
+                      </span>
+                    </div>"""
 
-                def html_error():
-                    return """
-                <div style="background:#200d0d;border:1px solid #aa3a3a;border-radius:10px;
-                            padding:14px 20px;font-family:sans-serif;display:flex;
-                            align-items:center;gap:12px;">
-                  <span style="font-size:20px;">❌</span>
-                  <span style="color:#ee8080;font-size:14px;font-weight:600;">
-                    Error al procesar el video. Revisa la consola para más detalles.
-                  </span>
-                </div>"""
-
-                def procesar_y_descargar(video_path, modelo_sel, progress=gr.Progress()):
                     if video_path is None:
                         return (
-                            gr.update(visible=False),   # status_html
-                            gr.update(visible=False),   # download_row
-                            gr.update(),                # btn_dl_video
-                            gr.update(),                # btn_dl_csv
+                            HTML_ESPERA,
+                            None,
+                            None,
                         )
+
                     vpath, cpath = procesar_video_fn(video_path, modelo_sel, progress)
                     ok = vpath is not None
-                    # Contar frames del video resultante para el mensaje
+
                     n_frames = 0
                     if ok:
                         try:
@@ -951,25 +979,33 @@ def crear_interfaz(detector, predictor):
                             cap_tmp.release()
                         except Exception:
                             pass
-                    return (
-                        gr.update(visible=True, value=html_ok(n_frames) if ok else html_error()),
-                        gr.update(visible=ok),
-                        gr.update(value=vpath) if ok else gr.update(),
-                        gr.update(value=cpath) if ok else gr.update(),
-                    )
 
-                # Mostrar barra animada al hacer clic (antes de que empiece el procesamiento)
+                    if ok:
+                        html_estado = f"""<div style="background:#0d2010;border:1px solid #3aaa5a;
+                                border-radius:10px;padding:14px 20px;font-family:sans-serif;
+                                display:flex;align-items:center;gap:12px;">
+                          <span style="font-size:20px;">✅</span>
+                          <span style="color:#7eeaa0;font-size:14px;font-weight:600;">
+                            Video procesado correctamente — {n_frames} frames analizados.
+                            Descarga los archivos abajo.
+                          </span>
+                        </div>"""
+                        return (html_estado, vpath, cpath)
+                    else:
+                        html_estado = """<div style="background:#200d0d;border:1px solid #aa3a3a;
+                                border-radius:10px;padding:14px 20px;font-family:sans-serif;
+                                display:flex;align-items:center;gap:12px;">
+                          <span style="font-size:20px;">❌</span>
+                          <span style="color:#ee8080;font-size:14px;font-weight:600;">
+                            Error al procesar el video. Revisa la consola para más detalles.
+                          </span>
+                        </div>"""
+                        return (html_estado, None, None)
+
                 video_button.click(
-                    fn=lambda: (gr.update(visible=True, value=HTML_PROCESANDO),
-                                gr.update(visible=False)),
-                    inputs=[],
-                    outputs=[status_html, download_row],
-                    queue=False,
-                )
-                video_button.click(
-                    fn=procesar_y_descargar,
+                    fn=procesar_video_tab,
                     inputs=[video_input, modelo_dropdown_video],
-                    outputs=[status_html, download_row, btn_dl_video, btn_dl_csv],
+                    outputs=[status_html, file_dl_video, file_dl_csv],
                     show_progress=True,
                 )
 
